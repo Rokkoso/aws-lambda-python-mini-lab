@@ -1,0 +1,43 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Mini lab - API Lambda invokes a business Lambda synchronously.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 10
+    MemorySize: 128
+    Architectures:
+      - arm64
+
+Resources:
+  TransferProcessor:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: transfer_processor.lambda_handler
+      Description: Validates and simulates transfer business rules.
+
+  TransferApi:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: transfer_api.lambda_handler
+      Description: HTTP entry point and Lambda orchestrator.
+      Environment:
+        Variables:
+          PROCESSOR_FUNCTION_NAME: !Ref TransferProcessor
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref TransferProcessor
+      Events:
+        TransferEndpoint:
+          Type: Api
+          Properties:
+            Path: /transfers
+            Method: post
+
+Outputs:
+  TransferApiUrl:
+    Description: POST endpoint for transfer requests
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/transfers"
