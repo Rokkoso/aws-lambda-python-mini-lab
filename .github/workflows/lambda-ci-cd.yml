@@ -1,0 +1,104 @@
+name: AWS Lambda Python - CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_to_aws:
+        description: "Deploy and run integration smoke test in AWS"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lambda-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality checks (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install quality tools
+        run: python -m pip install --upgrade pip ruff
+      - name: Lint
+        run: ruff check src tests local_runner.py
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  sam-build:
+    name: Validate and build AWS SAM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: aws-actions/setup-sam@v2
+      - name: Validate template
+        run: sam validate --lint
+      - name: Build serverless application
+        run: sam build
+
+  deploy:
+    name: Deploy and smoke test (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws
+    needs: [quality, sam-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: aws-actions/setup-sam@v2
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Build
+        run: sam build
+      - name: Deploy
+        run: |
+          sam deploy \
+            --stack-name aws-lambda-python-mini-lab \
+            --resolve-s3 \
+            --capabilities CAPABILITY_IAM \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset
+      - name: Invoke API integration smoke test
+        shell: bash
+        run: |
+          API_URL=$(aws cloudformation describe-stacks \
+            --stack-name aws-lambda-python-mini-lab \
+            --query "Stacks[0].Outputs[?OutputKey=='TransferApiUrl'].OutputValue | [0]" \
+            --output text)
+          echo "Testing endpoint: ${API_URL}"
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            -X POST "${API_URL}" \
+            -H "Content-Type: application/json" \
+            -d '{"source_account":"CL123456","target_account":"CL987654","amount":"12500.50","currency":"CLP"}')
+          echo "${RESPONSE}"
+          echo "${RESPONSE}" | python -c \
+            "import json,sys; data=json.load(sys.stdin); assert data['status']=='ACCEPTED', data"
