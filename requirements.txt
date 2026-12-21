@@ -1,0 +1,1 @@
+# No third-party dependencies required for local execution or unit tests.\n# boto3 is available in the AWS Lambda Python runtime.\n
